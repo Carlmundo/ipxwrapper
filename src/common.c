@@ -15,6 +15,7 @@
  * Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 */
 
+#include <winsock2.h>
 #include <windows.h>
 #include <iphlpapi.h>
 #include <assert.h>
@@ -38,6 +39,7 @@ static const char *dll_names[] = {
 
 static HANDLE dll_handles[] = {NULL, NULL, NULL, NULL, NULL, NULL, NULL};
 static LPTHREAD_START_ROUTINE kernel32_FreeLibrary = NULL;
+static bool ipxwrapper_failed = false;
 
 /* Convert a windows error number to an error message */
 const char *w32_error(DWORD errnum) {
@@ -332,7 +334,8 @@ bool reg_set_string(HKEY key, const char *name, const char *value)
 	return false;
 }
 
-void load_dll(unsigned int dllnum, bool direct) {
+/* False requests a one-call native fallback while this thread is starting the core. */
+static bool load_dll(unsigned int dllnum, bool direct) {
 	char path[512];
 	const char *dll;
 	
@@ -375,16 +378,57 @@ void load_dll(unsigned int dllnum, bool direct) {
 		dll = dll_names[dllnum];
 	}
 	
-	dll_handles[dllnum] = LoadLibrary(dll);
-	if(!dll_handles[dllnum])
+	HMODULE loaded = LoadLibrary(dll);
+	if(!loaded)
 	{
+		DWORD error = GetLastError();
+
+		/* The proxy DLLs must stay loaded to satisfy the application's imports.
+		 * If IPXWrapper cannot initialise, resolve their networking calls against
+		 * the system DLLs instead, without retrying the failed initialisation.
+		*/
+		if(dllnum == 0 && error == ERROR_DLL_INIT_FAILED)
+		{
+			__atomic_store_n(&ipxwrapper_failed, true, __ATOMIC_RELEASE);
+			log_printf(LOG_WARNING, "IPXWrapper unavailable; using native Winsock");
+			return true;
+		}
+
 		if(!direct)
 		{
-			log_printf(LOG_ERROR, "Error loading %s: %s", dll, w32_error(GetLastError()));
+			log_printf(LOG_ERROR, "Error loading %s: %s", dll, w32_error(error));
 		}
 		
 		abort();
 	}
+	if(dllnum == 0)
+	{
+		typedef int (WINAPI *init_fn)(void);
+		init_fn initialize = (init_fn)GetProcAddress(loaded, "IPXWrapperInitialize");
+		/* Older cores initialise during LoadLibrary. */
+		int status = initialize ? initialize() : IPX_INIT_READY;
+		if(status == IPX_INIT_IN_PROGRESS)
+		{
+			FreeLibrary(loaded);
+			return false;
+		}
+		if(status == IPX_INIT_FAILED)
+		{
+			__atomic_store_n(&ipxwrapper_failed, true, __ATOMIC_RELEASE);
+			FreeLibrary(loaded);
+			return true;
+		}
+	}
+
+	/* Different stubs can resolve concurrently. Publish only a ready DLL
+	 * and keep exactly one loader reference per entry. */
+	HANDLE expected = NULL;
+	if(!__atomic_compare_exchange_n(&dll_handles[dllnum], &expected, loaded,
+		false, __ATOMIC_RELEASE, __ATOMIC_RELAXED))
+	{
+		FreeLibrary(loaded);
+	}
+	return true;
 }
 
 void unload_dlls(void) {
@@ -410,8 +454,36 @@ void unload_dlls(void) {
 	}
 }
 
-void __stdcall *find_sym(unsigned int dllnum, const char *symbol) {
-	if(!dll_handles[dllnum]) {
+/* Load IPXWrapper or select the native provider after an initialisation failure. */
+static unsigned int resolve_dll(unsigned int dllnum, const char *symbol, bool direct, bool *cacheable)
+{
+	*cacheable = true;
+	if(dllnum == 0)
+	{
+		if(!__atomic_load_n(&dll_handles[0], __ATOMIC_ACQUIRE)
+			&& !__atomic_load_n(&ipxwrapper_failed, __ATOMIC_ACQUIRE)
+			&& !FindAtomA(IPXWRAPPER_DISABLED_ATOM))
+		{
+			*cacheable = load_dll(0, direct);
+		}
+
+		if(!__atomic_load_n(&dll_handles[0], __ATOMIC_ACQUIRE))
+		{
+			/* These Winsock 1 extensions live in MSWSOCK, not WS2_32. */
+			dllnum = (strcmp(symbol, "EnumProtocolsA") == 0
+				|| strcmp(symbol, "EnumProtocolsW") == 0
+				|| strcmp(symbol, "WSARecvEx") == 0) ? 2 : 4;
+		}
+	}
+
+	return dllnum;
+}
+
+void __stdcall *find_sym(unsigned int dllnum, const char *symbol, void **cache) {
+	bool cacheable;
+	dllnum = resolve_dll(dllnum, symbol, false, &cacheable);
+
+	if(!__atomic_load_n(&dll_handles[dllnum], __ATOMIC_ACQUIRE)) {
 		load_dll(dllnum, false);
 	}
 	
@@ -421,11 +493,18 @@ void __stdcall *find_sym(unsigned int dllnum, const char *symbol) {
 		abort();
 	}
 	
+	if(cacheable)
+	{
+		__atomic_store_n(cache, ptr, __ATOMIC_RELEASE);
+	}
 	return ptr;
 }
 
 void __stdcall *find_sym_direct(unsigned int dllnum, const char *symbol) {
-	if(!dll_handles[dllnum]) {
+	bool cacheable;
+	dllnum = resolve_dll(dllnum, symbol, true, &cacheable);
+
+	if(!__atomic_load_n(&dll_handles[dllnum], __ATOMIC_ACQUIRE)) {
 		load_dll(dllnum, true);
 	}
 	

@@ -34,7 +34,7 @@ extern SOCKET private_socket;
 
 extern struct sockaddr_in dosbox_server_addr;
 
-void router_init(void);
+bool router_init(void);
 void router_cleanup(void);
 void router_wake(void);
 

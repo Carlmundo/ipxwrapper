@@ -83,14 +83,14 @@ static void _send_dosbox_registration_request(void);
 static DWORD router_main(void *arg);
 
 /* Initialise a UDP socket. */
-static void _init_socket(SOCKET *sock, uint16_t port, BOOL broadcast, BOOL reuseaddr)
+static bool _init_socket(SOCKET *sock, uint16_t port, BOOL broadcast, BOOL reuseaddr)
 {
 	/* Socket used for sending and receiving packets on the network. */
 	
 	if((*sock = socket(AF_INET, SOCK_DGRAM, 0)) == -1)
 	{
 		log_printf(LOG_ERROR, "Error creating UDP socket: %s", w32_error(WSAGetLastError()));
-		abort();
+		return false;
 	}
 	
 	/* Enable broadcast and address reuse. */
@@ -114,27 +114,29 @@ static void _init_socket(SOCKET *sock, uint16_t port, BOOL broadcast, BOOL reuse
 	if(bind(*sock, (struct sockaddr*)&addr, sizeof(addr)) == -1)
 	{
 		log_printf(LOG_ERROR, "Error binding UDP socket: %s", w32_error(WSAGetLastError()));
-		abort();
+		return false;
 	}
 	
 	if(WSAEventSelect(*sock, router_event, FD_READ) == -1)
 	{
 		log_printf(LOG_ERROR, "WSAEventSelect error: %s", w32_error(WSAGetLastError()));
-		abort();
+		return false;
 	}
+
+	return true;
 }
 
 /* Initialise the UDP socket and router worker thread.
- * Aborts on failure.
+ * Returns false on failure; router_cleanup() releases partially initialised resources.
 */
-void router_init(void)
+bool router_init(void)
 {
 	/* Event object used for notification of new packets and exit signal. */
 	
 	if((router_event = WSACreateEvent()) == WSA_INVALID_EVENT)
 	{
 		log_printf(LOG_ERROR, "Error creating WSA event object: %s", w32_error(WSAGetLastError()));
-		abort();
+		return false;
 	}
 	
 	if(ipx_encap_type == ENCAP_TYPE_PCAP)
@@ -142,7 +144,7 @@ void router_init(void)
 		if((private_socket = socket(AF_INET, SOCK_DGRAM, 0)) == -1)
 		{
 			log_printf(LOG_ERROR, "Error creating retransmit socket: %s", w32_error(WSAGetLastError()));
-			abort();
+			return false;
 		}
 		
 		struct sockaddr_in addr;
@@ -153,7 +155,7 @@ void router_init(void)
 		if(bind(private_socket, (struct sockaddr*)(&addr), sizeof(addr)) == -1)
 		{
 			log_printf(LOG_ERROR, "Error binding retransmit socket: %s", w32_error(WSAGetLastError()));
-			abort();
+			return false;
 		}
 	}
 	else if(ipx_encap_type == ENCAP_TYPE_DOSBOX)
@@ -162,16 +164,22 @@ void router_init(void)
 		if(dosbox_ready_event == NULL)
 		{
 			log_printf(LOG_ERROR, "Error creating event object: %s", w32_error(GetLastError()));
-			abort();
+			return false;
 		}
 		
-		_init_socket(&private_socket, 0, FALSE, FALSE);
+		if(!_init_socket(&private_socket, 0, FALSE, FALSE))
+		{
+			return false;
+		}
 		
 		dosbox_next_connection_attempt_at = 0;
 	}
 	else{
-		_init_socket(&shared_socket, main_config.udp_port, TRUE, TRUE);
-		_init_socket(&private_socket, 0, TRUE, FALSE);
+		if(!_init_socket(&shared_socket, main_config.udp_port, TRUE, TRUE)
+			|| !_init_socket(&private_socket, 0, TRUE, FALSE))
+		{
+			return false;
+		}
 	}
 
 	{
@@ -194,8 +202,10 @@ void router_init(void)
 	if(!(router_thread = CreateThread(NULL, 0, (LPTHREAD_START_ROUTINE)(&router_main), NULL, 0, &router_thread_id)))
 	{
 		log_printf(LOG_ERROR, "Cannot create router worker thread: %s", w32_error(GetLastError()));
-		abort();
+		return false;
 	}
+
+	return true;
 }
 
 void router_cleanup(void)
@@ -203,18 +213,24 @@ void router_cleanup(void)
 	/* Signal the router thread to exit. */
 	
 	router_running = false;
-	SetEvent(router_event);
+	if(router_event != WSA_INVALID_EVENT)
+	{
+		SetEvent(router_event);
+	}
 	
 	/* Wait for it to exit, kill if it takes too long. */
 	
-	if(WaitForSingleObject(router_thread, 3000) == WAIT_TIMEOUT)
+	if(router_thread != NULL)
 	{
-		log_printf(LOG_WARNING, "Router thread didn't exit in 3 seconds, killing");
-		TerminateThread(router_thread, 0);
+		if(WaitForSingleObject(router_thread, 3000) == WAIT_TIMEOUT)
+		{
+			log_printf(LOG_WARNING, "Router thread didn't exit in 3 seconds, killing");
+			TerminateThread(router_thread, 0);
+		}
+
+		CloseHandle(router_thread);
+		router_thread = NULL;
 	}
-	
-	CloseHandle(router_thread);
-	router_thread = NULL;
 	
 	/* Release resources. */
 	
@@ -237,6 +253,14 @@ void router_cleanup(void)
 		WSACloseEvent(router_event);
 		router_event = WSA_INVALID_EVENT;
 	}
+
+	if(dosbox_ready_event != NULL)
+	{
+		CloseHandle(dosbox_ready_event);
+		dosbox_ready_event = NULL;
+	}
+
+	private_port = 0;
 }
 
 void router_wake(void)

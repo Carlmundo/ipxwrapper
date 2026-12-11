@@ -735,8 +735,8 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
 		main_config_t config = get_main_config(false);
 		
 		min_log_level = config.log_level;
-		
-		log_connect(config.log_server_addr, config.log_server_port);
+		free(config.dosbox_server_addr);
+		log_set_proxy_server(config.log_server_addr, config.log_server_port);
 	}
 	else if(fdwReason == DLL_PROCESS_DETACH)
 	{
@@ -750,6 +750,8 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
 			return TRUE;
 		}
 		
+		log_clear_proxy_server();
+
 		unload_dlls();
 		log_close();
 		

@@ -118,6 +118,7 @@ section .data
 
 global _stubs_enable_profile
 _stubs_enable_profile: db 0
+align 4, db 0
 
 END
 
@@ -193,10 +194,13 @@ END
 				jne $func->{name}_go
 				
 				; Fetch target function address
+				push $func->{name}_addr
 				push $func->{name}_target_func
 				push dword $func->{target_dll_index}
 				call _find_sym
-				mov dword [$func->{name}_addr], eax
+				cmp dword [$func->{name}_addr], 0
+				jne $func->{name}_go
+				jmp eax ; one native call during re-entrant core startup
 				
 				$func->{name}_go:
 				
@@ -355,10 +359,13 @@ END
 				jne $func->{name}_go
 				
 				; Fetch target function address
+				push $func->{name}_addr
 				push $func->{name}_target_func
 				push dword $func->{target_dll_index}
 				call _find_sym
-				mov dword [$func->{name}_addr], eax
+				cmp dword [$func->{name}_addr], 0
+				jne $func->{name}_go
+				jmp eax ; one native call during re-entrant core startup
 				
 				$func->{name}_go:
 				
@@ -376,6 +383,39 @@ END
 				; Jump into target function. We have left the stack as we found it
 				; so it can take over our frame.
 				jmp [$func->{name}_addr]
+END
+	}
+}
+
+# Direct imports of the core use the same lazy startup as the Winsock proxies.
+# Internal router calls go straight to the implementation, including at startup.
+if($dll_name eq "ipxwrapper.dll")
+{
+	print CODE 'extern _IPXWrapperInitialize@0', "\n";
+	foreach my $func (@stubs)
+	{
+		my $name = $func->{target_func};
+		next unless $func->{name} eq "r_$name";
+		my $impl = "_$name\@" . $func->{params};
+		print CODE <<"END";
+		extern $impl
+		section .data
+		entry_${name}_addr: dd entry_${name}_init
+		section .text
+		global _entry_$name
+		_entry_$name:
+			jmp [entry_${name}_addr]
+		entry_${name}_init:
+			call _IPXWrapperInitialize\@0
+			cmp eax, -1 ; IPX_INIT_IN_PROGRESS
+			je _r_$name
+			mov edx, $impl
+			test eax, eax
+			jnz entry_${name}_ready
+			mov edx, _r_$name
+		entry_${name}_ready:
+			mov [entry_${name}_addr], edx
+			jmp edx
 END
 	}
 }

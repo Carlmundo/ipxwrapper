@@ -42,6 +42,17 @@ enum ipx_log_level {
 
 extern enum ipx_log_level min_log_level;
 
+/* Local atom shared by both Winsock proxies until the process exits. */
+#define IPXWRAPPER_DISABLED_ATOM "IPXWrapper.RouterDisabled.{FCEB34A3-41A2-4514-ACDA-EFBF4F4E7A52}"
+
+/* A provider may re-enter a proxy on the thread that is starting the router. */
+enum ipx_init_state {
+	IPX_INIT_IN_PROGRESS = -1,
+	IPX_INIT_FAILED = 0,
+	IPX_INIT_READY = 1,
+	IPX_INIT_PENDING
+};
+
 /* Defined by stubs */
 extern struct FuncStats stub_fstats[];
 extern const unsigned int NUM_STUBS;
@@ -71,9 +82,8 @@ bool reg_set_addr48(HKEY key, const char *name, addr48_t value);
 char *reg_get_string(HKEY key, const char *name, const char *default_value);
 bool reg_set_string(HKEY key, const char *name, const char *value);
 
-void load_dll(unsigned int dllnum, bool direct);
 void unload_dlls(void);
-void __stdcall *find_sym(unsigned int dllnum, const char *symbol);
+void __stdcall *find_sym(unsigned int dllnum, const char *symbol, void **cache);
 void __stdcall log_call(unsigned int entry, const char *symbol, unsigned int target);
 
 AWString_t *get_module_path(HMODULE module);
@@ -86,6 +96,9 @@ bool windows_at_least_2000();
 void log_init();
 void log_open(const char *file);
 void log_close();
+void log_disconnect(void);
+void log_set_proxy_server(char *addr, uint16_t port);
+void log_clear_proxy_server(void);
 void log_connect(const char *log_server_addr, uint16_t log_server_port);
 void log_printf(enum ipx_log_level level, const char *fmt, ...);
 

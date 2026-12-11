@@ -75,6 +75,9 @@ unsigned int recv_packets_udp = 0, recv_bytes_udp = 0;  /* Received over UDP tra
 
 static HANDLE prof_thread_handle = NULL;
 static HANDLE prof_thread_exit = NULL;
+static bool winsock_started = false;
+static CRITICAL_SECTION startup_cs;
+static enum ipx_init_state startup_state = IPX_INIT_PENDING;
 
 static void report_packet_stats(void)
 {
@@ -111,166 +114,211 @@ static DWORD WINAPI prof_thread_main(LPVOID lpParameter)
 	return 0;
 }
 
-BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved)
+static bool start_ipxwrapper(void)
 {
-	if(fdwReason == DLL_PROCESS_ATTACH)
+	LARGE_INTEGER pc_freq;
+	if(QueryPerformanceFrequency(&pc_freq))
 	{
-		LARGE_INTEGER pc_freq;
-		if(QueryPerformanceFrequency(&pc_freq))
+		perf_counter_freq = pc_freq.QuadPart;
+	}
+
+	fprof_init(stub_fstats, NUM_STUBS);
+	fprof_init(ipxwrapper_fstats, ipxwrapper_fstats_size);
+
+	log_init();
+
+	main_config = get_main_config(false);
+	min_log_level = main_config.log_level;
+	ipx_encap_type = main_config.encap_type;
+
+	if(!getenv("SystemRoot"))
+	{
+		log_printf(LOG_WARNING, "SystemRoot is not set in the environment");
+
+		char env[268] = "SystemRoot=";
+
+		if(!kernel32 && (kernel32 = LoadLibrary("kernel32.dll")))
 		{
-			perf_counter_freq = pc_freq.QuadPart;
+			GetSystemWindowsDirectory_ptr = (GetSystemWindowsDirectory_t)(GetProcAddress(kernel32, "GetSystemWindowsDirectoryA"));
 		}
-		
-		fprof_init(stub_fstats, NUM_STUBS);
-		fprof_init(ipxwrapper_fstats, ipxwrapper_fstats_size);
-		
-		log_init();
-		
-		main_config = get_main_config(false);
-		min_log_level = main_config.log_level;
-		ipx_encap_type = main_config.encap_type;
-		
-		log_connect(main_config.log_server_addr, main_config.log_server_port);
-		
-		log_printf(LOG_INFO, "IPXWrapper %s", version_string);
-		log_printf(LOG_INFO, "Compiled at %s", compile_time);
-		log_printf(LOG_INFO, "Performance counter: %lld Hz", perf_counter_freq);
-		
-		if(!getenv("SystemRoot"))
+
+		if(GetSystemWindowsDirectory_ptr != NULL)
 		{
-			log_printf(LOG_WARNING, "SystemRoot is not set in the environment");
-			
-			char env[268] = "SystemRoot=";
-			
-			if(!kernel32 && (kernel32 = LoadLibrary("kernel32.dll")))
+			GetSystemWindowsDirectory_ptr(env+11, 256);
+		}
+		else{
+			GetWindowsDirectory(env+11, 256);
+		}
+
+		log_printf(LOG_INFO, "Setting SystemRoot to '%s'", env+11);
+		_putenv(env);
+	}
+
+	WSADATA wsdata;
+	int err = WSAStartup(MAKEWORD(1,1), &wsdata);
+	if(err)
+	{
+		log_printf(LOG_ERROR, "Failed to initialize winsock: %s", w32_error(err));
+		return false;
+	}
+
+	winsock_started = true;
+
+	log_connect(main_config.log_server_addr, main_config.log_server_port);
+
+	log_printf(LOG_INFO, "IPXWrapper %s", version_string);
+	log_printf(LOG_INFO, "Compiled at %s", compile_time);
+	log_printf(LOG_INFO, "Performance counter: %lld Hz", perf_counter_freq);
+
+	if(main_config.fw_except)
+	{
+		log_printf(LOG_INFO, "Adding exception to Windows Firewall");
+		add_self_to_firewall();
+	}
+
+	addr_cache_init();
+
+	ipx_interfaces_init();
+
+	init_critical_section(&sockets_cs);
+
+	if(!router_init())
+	{
+		log_printf(LOG_ERROR, "IPXWrapper initialization failed; unloading and falling back to native Winsock");
+		return false;
+	}
+
+	if(main_config.profile)
+	{
+		stubs_enable_profile = true;
+
+		prof_thread_exit = CreateEvent(NULL, FALSE, FALSE, NULL);
+		if(prof_thread_exit != NULL)
+		{
+			DWORD prof_thread_id;
+			prof_thread_handle = CreateThread(
+				NULL,               /* lpThreadAttributes */
+				0,                  /* dwStackSize */
+				&prof_thread_main,  /* lpStartAddress */
+				NULL,               /* lpParameter */
+				0,                  /* dwCreationFlags */
+				&prof_thread_id);   /* lpThreadId */
+
+			if(prof_thread_handle == NULL)
 			{
-				GetSystemWindowsDirectory_ptr = (GetSystemWindowsDirectory_t)(GetProcAddress(kernel32, "GetSystemWindowsDirectoryA"));
-			}
-			
-			if(GetSystemWindowsDirectory_ptr != NULL)
-			{
-				GetSystemWindowsDirectory_ptr(env+11, 256);
-			}
-			else{
-				GetWindowsDirectory(env+11, 256);
-			}
-			
-			log_printf(LOG_INFO, "Setting SystemRoot to '%s'", env+11);
-			_putenv(env);
-		}
-		
-		if(main_config.fw_except)
-		{
-			log_printf(LOG_INFO, "Adding exception to Windows Firewall");
-			add_self_to_firewall();
-		}
-		
-		addr_cache_init();
-		
-		ipx_interfaces_init();
-		
-		init_critical_section(&sockets_cs);
-		
-		WSADATA wsdata;
-		int err = WSAStartup(MAKEWORD(1,1), &wsdata);
-		if(err)
-		{
-			log_printf(LOG_ERROR, "Failed to initialize winsock: %s", w32_error(err));
-			return FALSE;
-		}
-		
-		router_init();
-		
-		if(main_config.profile)
-		{
-			stubs_enable_profile = true;
-			
-			prof_thread_exit = CreateEvent(NULL, FALSE, FALSE, NULL);
-			if(prof_thread_exit != NULL)
-			{
-				DWORD prof_thread_id;
-				prof_thread_handle = CreateThread(
-					NULL,               /* lpThreadAttributes */
-					0,                  /* dwStackSize */
-					&prof_thread_main,  /* lpStartAddress */
-					NULL,               /* lpParameter */
-					0,                  /* dwCreationFlags */
-					&prof_thread_id);   /* lpThreadId */
-				
-				if(prof_thread_handle == NULL)
-				{
-					log_printf(LOG_ERROR,
-						"Unable to create prof_thread_main thread: %s",
-						w32_error(GetLastError()));
-				}
-			}
-			else{
 				log_printf(LOG_ERROR,
-					"Unable to create prof_thread_exit event object: %s",
+					"Unable to create prof_thread_main thread: %s",
 					w32_error(GetLastError()));
 			}
 		}
+		else{
+			log_printf(LOG_ERROR,
+				"Unable to create prof_thread_exit event object: %s",
+				w32_error(GetLastError()));
+		}
 	}
-	else if(fdwReason == DLL_PROCESS_DETACH)
+	return true;
+}
+
+static void stop_ipxwrapper(void)
+{
+	if(prof_thread_exit != NULL)
 	{
-		/* When the "lpvReserved" parameter is non-NULL, the process is terminating rather
-		 * than the DLL being unloaded dynamically and any threads will have been terminated
-		 * at unknown points, meaning any global data may be in an inconsistent state and we
-		 * cannot (safely) clean up. MSDN states we should do nothing.
-		*/
-		if(lpvReserved != NULL)
+		SetEvent(prof_thread_exit);
+
+		if(prof_thread_handle != NULL)
 		{
-			return TRUE;
+			WaitForSingleObject(prof_thread_handle, INFINITE);
+
+			CloseHandle(prof_thread_handle);
+			prof_thread_handle = NULL;
 		}
-		
-		if(prof_thread_exit != NULL)
-		{
-			SetEvent(prof_thread_exit);
-			
-			if(prof_thread_handle != NULL)
-			{
-				WaitForSingleObject(prof_thread_handle, INFINITE);
-				
-				CloseHandle(prof_thread_handle);
-				prof_thread_handle = NULL;
-			}
-			
-			CloseHandle(prof_thread_exit);
-			prof_thread_exit = NULL;
-		}
-		
-		router_cleanup();
-		
-		WSACleanup();
-		
-		DeleteCriticalSection(&sockets_cs);
-		
-		ipx_interfaces_cleanup();
-		
-		addr_cache_cleanup();
-		
-		unload_dlls();
-		
-		if(main_config.profile)
-		{
-			fprof_report(STUBS_DLL_NAME, stub_fstats, NUM_STUBS);
-			fprof_report("ipxwrapper.dll", ipxwrapper_fstats, ipxwrapper_fstats_size);
-			
-			report_packet_stats();
-		}
-		
-		log_close();
-		
-		if(kernel32)
-		{
-			FreeLibrary(kernel32);
-			kernel32 = NULL;
-		}
-		
-		fprof_cleanup(ipxwrapper_fstats, ipxwrapper_fstats_size);
-		fprof_cleanup(stub_fstats, NUM_STUBS);
+
+		CloseHandle(prof_thread_exit);
+		prof_thread_exit = NULL;
 	}
-	
+
+	if(winsock_started)
+	{
+		router_cleanup();
+		DeleteCriticalSection(&sockets_cs);
+		ipx_interfaces_cleanup();
+		addr_cache_cleanup();
+	}
+
+	if(main_config.profile)
+	{
+		fprof_report(STUBS_DLL_NAME, stub_fstats, NUM_STUBS);
+		fprof_report("ipxwrapper.dll", ipxwrapper_fstats, ipxwrapper_fstats_size);
+
+		report_packet_stats();
+	}
+
+	log_disconnect();
+	if(winsock_started)
+	{
+		WSACleanup();
+		winsock_started = false;
+	}
+	free(main_config.log_server_addr);
+	free(main_config.dosbox_server_addr);
+	log_close();
+
+	if(kernel32)
+	{
+		FreeLibrary(kernel32);
+		kernel32 = NULL;
+	}
+
+	fprof_cleanup(ipxwrapper_fstats, ipxwrapper_fstats_size);
+	fprof_cleanup(stub_fstats, NUM_STUBS);
+}
+
+/* Called with a live module reference. Both proxies and direct imports share
+ * this lock, so neither can see a partially initialised router. */
+int WINAPI IPXWrapperInitialize(void)
+{
+	EnterCriticalSection(&startup_cs);
+	if(startup_state == IPX_INIT_PENDING)
+	{
+		if(FindAtomA(IPXWRAPPER_DISABLED_ATOM))
+		{
+			startup_state = IPX_INIT_FAILED;
+		}
+		else{
+			startup_state = IPX_INIT_IN_PROGRESS;
+			if(start_ipxwrapper())
+			{
+				startup_state = IPX_INIT_READY;
+			}
+			else{
+				startup_state = IPX_INIT_FAILED;
+				AddAtomA(IPXWRAPPER_DISABLED_ATOM);
+				stop_ipxwrapper();
+				min_log_level = LOG_DISABLED;
+			}
+		}
+	}
+	int result = startup_state;
+	LeaveCriticalSection(&startup_cs);
+	return result;
+}
+
+BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, LPVOID reserved)
+{
+	if(reason == DLL_PROCESS_ATTACH)
+	{
+		InitializeCriticalSection(&startup_cs);
+	}
+	else if(reason == DLL_PROCESS_DETACH && !reserved)
+	{
+		if(startup_state == IPX_INIT_READY)
+		{
+			stop_ipxwrapper();
+		}
+		unload_dlls();
+		DeleteCriticalSection(&startup_cs);
+	}
 	return TRUE;
 }
 

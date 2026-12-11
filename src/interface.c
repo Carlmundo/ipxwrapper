@@ -17,6 +17,7 @@
 
 #define WINSOCK_API_LINKAGE
 
+#include <winsock2.h>
 #include <windows.h>
 #include <iphlpapi.h>
 #include <utlist.h>

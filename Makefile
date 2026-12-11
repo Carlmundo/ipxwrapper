@@ -33,7 +33,9 @@ endif
 
 INCLUDE := -I./include/ -I./winpcap/include/ -D_WIN32_WINNT=0x0500 -D_WIN32_IE=0x0500 -DHAVE_REMOTE
 
-CFLAGS := -std=c99 -mno-ms-bitfields -Wall -DINI_HANDLER_LINENO=1 $(DBG_OPT) $(INCLUDE) $(CFLAGS)
+# Preserve the original 32-bit CPU baseline even when the compiler defaults to SSE2.
+X86FLAGS := -march=i686 -mfpmath=387 -mno-sse -mno-sse2
+CFLAGS := -std=c99 $(X86FLAGS) -mno-ms-bitfields -Wall -DINI_HANDLER_LINENO=1 $(DBG_OPT) $(INCLUDE) $(CFLAGS)
 
 DEPDIR := .d
 $(shell mkdir -p $(DEPDIR)/src/ $(DEPDIR)/tools/ $(DEPDIR)/tests/tap/)
@@ -65,6 +67,7 @@ clean:
 	rm -f $(TESTS) $(addsuffix .o,$(basename $(TESTS))) tests/tap/basic.o
 	rm -f $(TOOLS) $(addsuffix .o,$(basename $(TOOLS)))
 	rm -f $(TOOL_DLLS)
+	rm -f .d/fallback/fallback.exe .d/fallback/*.dll tests/fallback.o
 
 dist: all
 	mkdir ipxwrapper-$(VERSION)
@@ -170,7 +173,7 @@ src/%.o: src/%.c
 tools: test-prep
 	@echo "WARNING: 'tools' target is deprecated, use 'test-prep' instead." 1>&2
 
-test-prep: $(TESTS) $(TOOLS) $(TOOL_DLLS)
+test-prep: $(TESTS) $(TOOLS) $(TOOL_DLLS) .d/fallback/fallback.exe
 
 .PHONY: tools test-prep
 
@@ -179,6 +182,12 @@ tests/addrcache.exe: tests/addrcache.o tests/tap/basic.o src/addrcache.o src/add
 tests/ethernet.exe: tests/ethernet.o tests/tap/basic.o src/ethernet.o src/addr.o src/snprintf.o
 tests/ratelimit.exe: tests/ratelimit.o src/addr.o src/common.o tests/tap/basic.o src/snprintf.o src/awstring.o
 tests/spx.exe: tests/spx.o src/addr.o src/mclock.o tests/tap/basic.o src/snprintf.o
+
+# Isolate the host and proxies from installed copies and application INI files.
+.d/fallback/fallback.exe: tests/fallback.o ipxwrapper.dll wsock32.dll mswsock.dll
+	mkdir -p .d/fallback
+	cp ipxwrapper.dll wsock32.dll mswsock.dll .d/fallback/
+	$(CC) $(CFLAGS) -o $@ tests/fallback.o -lws2_32
 
 tests/%.exe: tests/%.o src/snprintf.o
 	$(CC) $(CFLAGS) -o $@ $^ -lwsock32

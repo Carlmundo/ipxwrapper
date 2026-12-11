@@ -59,3 +59,4 @@ wsock32_socket_DIRECT             wsock32.dll    socket             12
 wsock32_WSAGetLastError_DIRECT    wsock32.dll    WSAGetLastError     0
 wsock32_WSASetLastError_DIRECT    wsock32.dll    WSASetLastError     4
 wsock32_WSAStartup_DIRECT         wsock32.dll    WSAStartup          8
+wsock32_WSACleanup_DIRECT         wsock32.dll    WSACleanup          0

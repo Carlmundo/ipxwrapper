@@ -39,8 +39,6 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
 		
 		min_log_level = config.log_level;
 		
-		log_connect(config.log_server_addr, config.log_server_port);
-		
 		if(config.profile)
 		{
 			stubs_enable_profile = true;
@@ -70,6 +68,8 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
 					w32_error(GetLastError()));
 			}
 		}
+		free(config.dosbox_server_addr);
+		log_set_proxy_server(config.log_server_addr, config.log_server_port);
 	}
 	else if(fdwReason == DLL_PROCESS_DETACH)
 	{
@@ -99,13 +99,13 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
 			prof_thread_exit = NULL;
 		}
 		
-		unload_dlls();
-		
+		log_clear_proxy_server();
 		if(stubs_enable_profile)
 		{
 			fprof_report(STUBS_DLL_NAME, stub_fstats, NUM_STUBS);
 		}
 		
+		unload_dlls();
 		log_close();
 		
 		fprof_cleanup(stub_fstats, NUM_STUBS);

@@ -52,6 +52,7 @@ src/mswsock.def
 src/mswsock_stubs.txt
 src/router.c
 src/router.h
+src/snprintf.c
 src/spx.c
 src/spx.h
 src/stubdll.c
@@ -73,6 +74,7 @@ include/dplay.h
 include/dplaysp.h
 include/dplobby.h
 include/netfw.h
+include/snprintf.h
 include/stdbool.h
 include/uthash.h
 include/utlist.h
@@ -83,6 +85,7 @@ tests/05-ratelimit.t
 tests/07-addrcache.t
 tests/07-ethernet.t
 tests/07-spx.t
+tests/08-fallback.t
 tests/10-socket.t
 tests/15-interfaces.t
 tests/20-bind.t
@@ -101,7 +104,9 @@ tests/addrcache.c
 tests/ratelimit.c
 tests/config.pm
 tests/ethernet.c
+tests/fallback.c
 tests/fionread.c
+tests/loopback.pm
 tests/ptype.pm
 tests/spx.c
 tests/spx.pm
@@ -112,12 +117,14 @@ tests/lib/IPXWrapper/Capture/IPXNovell.pm
 tests/lib/IPXWrapper/Capture/IPXOverUDP.pm
 tests/lib/IPXWrapper/DOSBoxClient.pm
 tests/lib/IPXWrapper/DOSBoxServer.pm
+tests/lib/IPXWrapper/LogServer.pm
 tests/lib/IPXWrapper/SPX.pm
 tests/lib/IPXWrapper/Tool/Bind.pm
 tests/lib/IPXWrapper/Tool/DPTool.pm
 tests/lib/IPXWrapper/Tool/Generic.pm
 tests/lib/IPXWrapper/Tool/IPXISR.pm
 tests/lib/IPXWrapper/Tool/IPXRecv.pm
+tests/lib/IPXWrapper/Tool/OSVersion.pm
 tests/lib/IPXWrapper/Tool/WSTool.pm
 tests/lib/IPXWrapper/Util.pm
 tests/lib/NetPacket/IPX.pm
@@ -134,6 +141,8 @@ tools/ipx-isr.c
 tools/ipx-recv.c
 tools/ipx-send.c
 tools/list-interfaces.c
+tools/osversion.c
+tools/reg-set-bin.c
 tools/socket.c
 tools/spx-client.c
 tools/spx-server.c

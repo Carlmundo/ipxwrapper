@@ -2511,7 +2511,12 @@ int PASCAL WSAAsyncSelect(SOCKET s, HWND hWnd, unsigned int wMsg, long lEvent)
 	return r_WSAAsyncSelect(s, hWnd, wMsg, lEvent);
 }
 
+#if defined(__MINGW64_VERSION_MAJOR) && __MINGW64_VERSION_MAJOR <= 3
+/* The legacy headers put const on the pointer rather than the timeval. */
+int WSAAPI select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds, const PTIMEVAL timeout)
+#else
 int WSAAPI select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds, const TIMEVAL* timeout)
+#endif
 {
 	const struct timeval TIMEOUT_IMMEDIATE = { 0, 0 };
 	const struct timeval *use_timeout = timeout;
