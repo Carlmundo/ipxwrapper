@@ -154,6 +154,12 @@ static bool start_ipxwrapper(void)
 		_putenv(env);
 	}
 
+	/* Resolve the optional capture provider before any of its stubs run. */
+	if(ipx_encap_type == ENCAP_TYPE_PCAP && !load_wpcap())
+	{
+		return false;
+	}
+
 	WSADATA wsdata;
 	int err = WSAStartup(MAKEWORD(1,1), &wsdata);
 	if(err)
@@ -184,7 +190,6 @@ static bool start_ipxwrapper(void)
 
 	if(!router_init())
 	{
-		log_printf(LOG_ERROR, "IPXWrapper initialization failed; unloading and falling back to native Winsock");
 		return false;
 	}
 
@@ -294,6 +299,7 @@ int WINAPI IPXWrapperInitialize(void)
 			else{
 				startup_state = IPX_INIT_FAILED;
 				AddAtomA(IPXWRAPPER_DISABLED_ATOM);
+				log_printf(LOG_ERROR, "IPXWrapper initialization failed; unloading and falling back to native Winsock");
 				stop_ipxwrapper();
 				min_log_level = LOG_DISABLED;
 			}

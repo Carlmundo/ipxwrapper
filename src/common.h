@@ -82,6 +82,7 @@ bool reg_set_addr48(HKEY key, const char *name, addr48_t value);
 char *reg_get_string(HKEY key, const char *name, const char *default_value);
 bool reg_set_string(HKEY key, const char *name, const char *value);
 
+bool load_wpcap(void);
 void unload_dlls(void);
 void __stdcall *find_sym(unsigned int dllnum, const char *symbol, void **cache);
 void __stdcall log_call(unsigned int entry, const char *symbol, unsigned int target);

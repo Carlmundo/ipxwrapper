@@ -29,7 +29,7 @@ static void remove_config(void)
 	RegDeleteKeyA(HKEY_CURRENT_USER, test_key);
 }
 
-static void configure(DWORD port, DWORD log_port)
+static void configure(DWORD port, DWORD log_port, DWORD use_pcap)
 {
 	DWORD disposition;
 	sprintf(test_key, "Software\\IPXWrapper-test-%lu", GetCurrentProcessId());
@@ -41,6 +41,7 @@ static void configure(DWORD port, DWORD log_port)
 	HKEY config;
 	CHECK(RegCreateKeyA(HKEY_CURRENT_USER, "Software\\IPXWrapper", &config) == ERROR_SUCCESS);
 	CHECK(RegSetValueExA(config, "port", 0, REG_DWORD, (BYTE *)&port, sizeof(port)) == ERROR_SUCCESS);
+	CHECK(RegSetValueExA(config, "use_pcap", 0, REG_DWORD, (BYTE *)&use_pcap, sizeof(use_pcap)) == ERROR_SUCCESS);
 	if(log_port)
 	{
 		const char address[] = "127.0.0.1";
@@ -110,7 +111,17 @@ static void child(char **argv)
 	const char *mode = argv[2];
 	int healthy = strstr(mode, "healthy") != NULL;
 	int direct = strstr(mode, "direct") != NULL;
-	configure(atoi(argv[3]), atoi(argv[4]));
+	SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX);
+	if(strcmp(mode, "missing") == 0)
+	{
+		/* Keep the loader from finding a working copy in the build tree. */
+		char *base = strrchr(argv[0], '\\');
+		CHECK(base);
+		*base = '\0';
+		CHECK(SetCurrentDirectoryA(argv[0]));
+		CHECK(SetEnvironmentVariableA("PATH", ""));
+	}
+	configure(atoi(argv[3]), atoi(argv[4]), strncmp(mode, "pcap-", 5) == 0);
 	HMODULE first = adjacent_dll(direct ? "ipxwrapper.dll" : "mswsock.dll");
 	if(!direct)
 	{
@@ -135,6 +146,11 @@ static void child(char **argv)
 	CHECK(SetEvent((HANDLE)(uintptr_t)strtoul(argv[5], NULL, 10)));
 	CHECK(WaitForSingleObject((HANDLE)(uintptr_t)strtoul(argv[6], NULL, 10), 15000) == WAIT_OBJECT_0);
 
+	if(strcmp(mode, "missing") == 0)
+	{
+		/* The second proxy must stay native even after the DLL reappears. */
+		CHECK(MoveFileA("replacement.dll", "ipxwrapper.dll"));
+	}
 	WSADATA data;
 	CHECK(WSAStartup(MAKEWORD(2, 2), &data) == 0);
 	HMODULE second = adjacent_dll("wsock32.dll");
@@ -192,7 +208,7 @@ int main(int argc, char **argv)
 	CHECK(WSAStartup(MAKEWORD(2, 2), &data) == 0);
 	DWORD port, log_port = 0;
 	SOCKET udp = reserve(SOCK_DGRAM, &port);
-	if(strstr(mode, "healthy"))
+	if(!strstr(mode, "conflict") && strncmp(mode, "logger-", 7) != 0)
 	{
 		closesocket(udp);
 		udp = INVALID_SOCKET;

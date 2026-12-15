@@ -334,8 +334,11 @@ bool reg_set_string(HKEY key, const char *name, const char *value)
 	return false;
 }
 
-/* False requests a one-call native fallback while this thread is starting the core. */
-static bool load_dll(unsigned int dllnum, bool direct) {
+/* Optional providers supply a list of required exports. Check the complete
+ * list before publishing any pointers, so a partial installation cannot
+ * cause a switch to native Winsock after emulated sockets are open. */
+static enum ipx_init_state load_dll(unsigned int dllnum, bool direct, const char *const *required)
+{
 	char path[512];
 	const char *dll;
 	
@@ -383,23 +386,28 @@ static bool load_dll(unsigned int dllnum, bool direct) {
 	{
 		DWORD error = GetLastError();
 
-		/* The proxy DLLs must stay loaded to satisfy the application's imports.
-		 * If IPXWrapper cannot initialise, resolve their networking calls against
-		 * the system DLLs instead, without retrying the failed initialisation.
-		*/
-		if(dllnum == 0 && error == ERROR_DLL_INIT_FAILED)
+		if(required)
 		{
-			__atomic_store_n(&ipxwrapper_failed, true, __ATOMIC_RELEASE);
-			log_printf(LOG_WARNING, "IPXWrapper unavailable; using native Winsock");
-			return true;
+			if(!direct)
+			{
+				log_printf(LOG_ERROR, "Error loading %s (Windows error %lu)", dll, (unsigned long)error);
+			}
+			return IPX_INIT_FAILED;
 		}
-
 		if(!direct)
 		{
 			log_printf(LOG_ERROR, "Error loading %s: %s", dll, w32_error(error));
 		}
-		
 		abort();
+	}
+	for(; required && *required; ++required)
+	{
+		if(!GetProcAddress(loaded, *required))
+		{
+			log_printf(LOG_ERROR, "Missing symbol in %s: %s", dll, *required);
+			FreeLibrary(loaded);
+			return IPX_INIT_FAILED;
+		}
 	}
 	if(dllnum == 0)
 	{
@@ -407,16 +415,10 @@ static bool load_dll(unsigned int dllnum, bool direct) {
 		init_fn initialize = (init_fn)GetProcAddress(loaded, "IPXWrapperInitialize");
 		/* Older cores initialise during LoadLibrary. */
 		int status = initialize ? initialize() : IPX_INIT_READY;
-		if(status == IPX_INIT_IN_PROGRESS)
+		if(status != IPX_INIT_READY)
 		{
 			FreeLibrary(loaded);
-			return false;
-		}
-		if(status == IPX_INIT_FAILED)
-		{
-			__atomic_store_n(&ipxwrapper_failed, true, __ATOMIC_RELEASE);
-			FreeLibrary(loaded);
-			return true;
+			return status == IPX_INIT_IN_PROGRESS ? IPX_INIT_IN_PROGRESS : IPX_INIT_FAILED;
 		}
 	}
 
@@ -428,7 +430,16 @@ static bool load_dll(unsigned int dllnum, bool direct) {
 	{
 		FreeLibrary(loaded);
 	}
-	return true;
+	return IPX_INIT_READY;
+}
+
+bool load_wpcap(void)
+{
+	static const char *const pcap_exports[] = {
+		"pcap_open", "pcap_close", "pcap_findalldevs_ex", "pcap_freealldevs",
+		"pcap_getevent", "pcap_dispatch", "pcap_geterr", "pcap_sendpacket", NULL
+	};
+	return load_dll(5, false, pcap_exports) == IPX_INIT_READY;
 }
 
 void unload_dlls(void) {
@@ -464,7 +475,24 @@ static unsigned int resolve_dll(unsigned int dllnum, const char *symbol, bool di
 			&& !__atomic_load_n(&ipxwrapper_failed, __ATOMIC_ACQUIRE)
 			&& !FindAtomA(IPXWRAPPER_DISABLED_ATOM))
 		{
-			*cacheable = load_dll(0, direct);
+			/* Both proxies must accept the same set of IPXWrapper exports. */
+			static const char *const core_exports[] = {
+				"accept", "bind", "closesocket", "connect", "getpeername", "getsockname",
+				"getsockopt", "ioctlsocket", "listen", "recv", "recvfrom", "select",
+				"send", "sendto", "setsockopt", "shutdown", "socket", "WSAAsyncSelect",
+				"EnumProtocolsA", "EnumProtocolsW", "WSARecvEx", NULL
+			};
+			enum ipx_init_state state = load_dll(0, direct, core_exports);
+			*cacheable = state != IPX_INIT_IN_PROGRESS;
+			if(state == IPX_INIT_FAILED)
+			{
+				__atomic_store_n(&ipxwrapper_failed, true, __ATOMIC_RELEASE);
+				if(!FindAtomA(IPXWRAPPER_DISABLED_ATOM))
+				{
+					AddAtomA(IPXWRAPPER_DISABLED_ATOM);
+					log_printf(LOG_WARNING, "IPXWrapper unavailable; using native Winsock");
+				}
+			}
 		}
 
 		if(!__atomic_load_n(&dll_handles[0], __ATOMIC_ACQUIRE))
@@ -484,7 +512,7 @@ void __stdcall *find_sym(unsigned int dllnum, const char *symbol, void **cache) 
 	dllnum = resolve_dll(dllnum, symbol, false, &cacheable);
 
 	if(!__atomic_load_n(&dll_handles[dllnum], __ATOMIC_ACQUIRE)) {
-		load_dll(dllnum, false);
+		load_dll(dllnum, false, NULL);
 	}
 	
 	void *ptr = GetProcAddress(dll_handles[dllnum], symbol);
@@ -505,7 +533,7 @@ void __stdcall *find_sym_direct(unsigned int dllnum, const char *symbol) {
 	dllnum = resolve_dll(dllnum, symbol, true, &cacheable);
 
 	if(!__atomic_load_n(&dll_handles[dllnum], __ATOMIC_ACQUIRE)) {
-		load_dll(dllnum, true);
+		load_dll(dllnum, true, NULL);
 	}
 	
 	void *ptr = GetProcAddress(dll_handles[dllnum], symbol);
